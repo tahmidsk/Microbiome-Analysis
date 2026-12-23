@@ -40,16 +40,28 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 
 
+def _find_tool_across_conda(binary_name, preferred_bin_dir):
+    pref = os.path.join(preferred_bin_dir, binary_name)
+    if os.path.isfile(pref):
+        return pref
+    in_path = shutil.which(binary_name)
+    if in_path:
+        return in_path
+    for conda_root in ("miniconda3", "anaconda3", "miniforge3", "mambaforge"):
+        envs_dir = os.path.join(HOME_DIR, conda_root, "envs")
+        if os.path.isdir(envs_dir):
+            for env_name in sorted(os.listdir(envs_dir)):
+                cand = os.path.join(envs_dir, env_name, "bin", binary_name)
+                if os.path.isfile(cand):
+                    return cand
+    return ""
+
+
 def get_capabilities():
-    qiime_exe = os.path.join(DEFAULT_QIIME_BIN, "qiime")
-    if not os.path.isfile(qiime_exe):
-        qiime_exe = shutil.which("qiime") or ""
-    cutadapt_exe = os.path.join(DEFAULT_QIIME_BIN, "cutadapt")
-    if not os.path.isfile(cutadapt_exe):
-        cutadapt_exe = shutil.which("cutadapt") or ""
-    picrust_exe = os.path.join(DEFAULT_PICRUST_BIN, "picrust2_pipeline.py")
-    if not os.path.isfile(picrust_exe):
-        picrust_exe = shutil.which("picrust2_pipeline.py") or ""
+    qiime_exe = _find_tool_across_conda("qiime", DEFAULT_QIIME_BIN)
+    cutadapt_bin_hint = os.path.dirname(qiime_exe) if qiime_exe else DEFAULT_QIIME_BIN
+    cutadapt_exe = _find_tool_across_conda("cutadapt", cutadapt_bin_hint)
+    picrust_exe = _find_tool_across_conda("picrust2_pipeline.py", DEFAULT_PICRUST_BIN)
     clf_path = next((p for p in CANDIDATE_CLASSIFIERS if p and os.path.isfile(p)), "")
     has_cloud_db = os.path.isfile(cse.CLOUD_DB_PATH)
     return {
