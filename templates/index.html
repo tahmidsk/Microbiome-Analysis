@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Microbiome, QIIME 2, PICRUSt2 &amp; AMR Publication Studio</title>
+  <style>
+    :root {
+      --navy: #1b365d;
+      --blue: #2563eb;
+      --teal: #0d9488;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #dbe3ee;
+      --text: #1e293b;
+      --muted: #64748b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, #10233e 0%, #1b365d 55%, #1e4e79 100%);
+      color: #fff;
+      padding: 24px 32px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+    }
+    .header-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    header h1 { margin: 0; font-size: 1.5rem; font-weight: 700; }
+    header p { margin: 4px 0 0; color: #cbd5e1; font-size: 0.9rem; }
+    .cap-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .cap-pill {
+      font-size: 0.75rem;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.14);
+      color: #e2e8f0;
+      font-weight: 600;
+    }
+    .cap-pill.ok { background: rgba(16,185,129,0.28); color: #d1fae5; }
+
+    .mode-tabs {
+      max-width: 1400px;
+      margin: 20px auto 0;
+      padding: 0 24px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mode-tab {
+      padding: 11px 20px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .mode-tab.active {
+      background: var(--navy);
+      color: #fff;
+      border-color: var(--navy);
+      box-shadow: 0 3px 10px rgba(27, 54, 93, 0.22);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+    .btn-demo { background: #10b981; color: #fff; }
+    .btn-demo:hover:not(:disabled) { background: #059669; }
+    .btn-outline { background: #fff; color: var(--navy); border: 1px solid var(--border); }
+    .btn-outline:hover { background: #f8fafc; border-color: #94a3b8; }
+    .btn-sm { padding: 6px 11px; font-size: 0.8rem; border-radius: 6px; }
+
+    .container {
+      max-width: 1400px;
+      margin: 18px auto 56px;
+      padding: 0 24px;
+      display: grid;
+      grid-template-columns: 390px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 1050px) { .container { grid-template-columns: 1fr; } }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .panel h2 {
+      margin: 0 0 13px;
+      font-size: 1.05rem;
+      color: var(--navy);
+      border-bottom: 1px solid #eef2f6;
+      padding-bottom: 9px;
+    }
+    .upload-slot {
+      border: 1.5px dashed #cbd5e1;
+      border-radius: 9px;
+      padding: 11px 13px;
+      margin-bottom: 11px;
+      background: #fafcff;
+    }
+    .upload-slot.has-file { border-color: #10b981; background: #f0fdf4; }
+    .upload-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
+    .upload-header label { font-size: 0.85rem; font-weight: 600; }
+    .template-link { font-size: 0.75rem; color: var(--blue); text-decoration: none; }
+    .template-link:hover { text-decoration: underline; }
+    .upload-hint { font-size: 0.75rem; color: var(--muted); margin-bottom: 6px; }
+    input[type="file"] { width: 100%; font-size: 0.79rem; }
+
+    .opt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 8px; }
+    .opt-field label { display: block; font-size: 0.76rem; font-weight: 600; color: #475569; margin-bottom: 3px; }
+    .opt-field input, .opt-field select {
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 0.83rem;
+    }
+    .chk-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      padding: 9px 11px;
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: #0c4a6e;
+    }
+    .action-bar { display: flex; flex-direction: column; gap: 9px; margin-top: 15px; }
+
+    .status-box { padding: 12px 16px; border-radius: 9px; margin-bottom: 16px; font-size: 0.9rem; display: none; }
+    .status-info { display: block; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+    .status-err  { display: block; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+    .status-ok   { display: block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
+
+    .progress-card {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 20px;
+      display: none;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 10px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 10px 0 12px;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #10b981);
+      width: 0%;
+      transition: width 0.35s ease;
+    }
+    .log-console {
+      background: #020617;
+      color: #94a3b8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.76rem;
+      padding: 10px 12px;
+      border-radius: 8px;
+      max-height: 210px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      border: 1px solid #1e293b;
+    }
+
+    .csv-panel {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 22px;
+      display: none;
+    }
+    .csv-panel h3 { margin: 0 0 10px; color: var(--navy); font-size: 1.02rem; }
+    .csv-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px;
+    }
+    .csv-item {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #f8fafc;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .csv-item-name { font-size: 0.8rem; font-weight: 600; color: #1e293b; word-break: break-word; }
+    .csv-item-meta { font-size: 0.72rem; color: var(--muted); }
+
+    .toolbar-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    .fig-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 24px; overflow: hidden; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05); }
+    .fig-card-header { background: #f8fafc; padding: 13px 18px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+    .fig-card-header h3 { margin: 0; font-size: 1.02rem; color: var(--navy); }
+    .dl-group { display: flex; gap: 8px; flex-wrap: wrap; }
+    .fig-img-wrap { padding: 18px; text-align: center; background: #fff; }
+    .fig-img-wrap img { max-width: 100%; height: auto; border-radius: 6px; cursor: zoom-in; }
+    details.stats-drawer { border-top: 1px solid #eef2f6; padding: 10px 18px; background: #fcfdff; font-size: 0.82rem; }
+    details.stats-drawer summary { cursor: pointer; font-weight: 600; color: #334155; }
+    table.mini-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.77rem; }
+    table.mini-table th, table.mini-table td { border: 1px solid #e2e8f0; padding: 5px 8px; text-align: left; }
+    table.mini-table th { background: #f1f5f9; }
+    .empty-state { text-align: center; padding: 56px 24px; color: var(--muted); }
+    .empty-state h3 { color: var(--navy); margin-bottom: 8px; }
+    .badge-list { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+    .badge { background: #eef2ff; color: #1e3a8a; border-radius: 999px; padding: 5px 12px; font-size: 0.79rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div>
+        <h1>Microbiome, QIIME 2, PICRUSt2 &amp; AMR Publication Studio</h1>
+        <p>End-to-end raw FASTQ/FASTA bioinformatics (Trimming &rarr; QIIME 2 &rarr; SILVA 138 &rarr; PICRUSt2) + automated CSV tables &amp; 300-DPI figures</p>
+        <div id="capPills" class="cap-pills"></div>
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button id="btnSeqDemoTop" class="btn btn-demo" onclick="runSeqDemo()">
+          &#9654; Run FASTA &rarr; QIIME 2 Demo
+        </button>
+        <button id="btnCsvDemoTop" class="btn btn-outline" onclick="switchMode('csv'); runDemo();">
+          &#9889; Instant CSV Figures Demo
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="mode-tabs">
+    <button id="tabBtn-seq" class="mode-tab active" onclick="switchMode('seq')">
+      1. Raw FASTQ / FASTA &rarr; QIIME 2 + PICRUSt2 &rarr; CSVs &amp; Figures
+    </button>
+    <button id="tabBtn-csv" class="mode-tab" onclick="switchMode('csv')">
+      2. Preprocessed CSV / TSV Tables &rarr; Instant Figures
+    </button>
+  </div>
+
+  <div class="container">
+    <!-- LEFT SIDEBAR: MODE 1 (RAW SEQUENCES) -->
+    <div id="sidebar-seq" class="panel">
+      <h2>1. Upload Raw Sequences &amp; Metadata</h2>
+
+      <div class="upload-slot" id="slot-seq_meta">
+        <div class="upload-header">
+          <label>Sample Metadata (Required)</label>
+          <a class="template-link" href="/sample_data/demo_seq_metadata.csv" download>Template CSV</a>
+        </div>
+        <div class="upload-hint">SampleID matching FASTQ/FASTA filenames or headers, plus Season, Habitat, Salinity, pH</div>
+        <input type="file" id="file-seq_meta" accept=".csv,.tsv,.txt" onchange="markGeneric('file-seq_meta','slot-seq_meta')" />
+      </div>
+
+      <div class="upload-slot" id="slot-seq_files">
+        <div class="upload-header">
+          <label>FASTQ or FASTA Files (Select multiple or .ZIP)</label>
+          <a class="template-link" href="/sample_data/demo_16s_sequences.fasta" download>Demo FASTA</a>
+        </div>
+        <div class="upload-hint">Supports paired/single FASTQ (.fastq/.fq/.gz), per-sample FASTA (.fasta/.fna), multiplexed FASTA (&gt;SampleID_1), or a .zip/.tar.gz folder</div>
+        <input type="file" id="file-seq_files" accept=".fastq,.fq,.fasta,.fa,.fna,.gz,.zip,.tgz" multiple onchange="markGeneric('file-seq_files','slot-seq_files')" />
+      </div>
+
+      <div class="upload-slot" id="slot-seq_ast">
+        <div class="upload-header">
+          <label>Isolate AST CSV (Optional — Figs 6 &amp; 7)</label>
+          <a class="template-link" href="/sample_data/isolate_ast_profiles.csv" download>Template CSV</a>
+        </div>
+        <div class="upload-hint">Optional Kirby–Bauer susceptibility table to add Resistome–AST concordance &amp; Fig 7</div>
+        <input type="file" id="file-seq_ast" accept=".csv,.tsv,.txt" onchange="markGeneric('file-seq_ast','slot-seq_ast')" />
+      </div>
+
+      <h2 style="margin-top:16px;">2. Trimming, QIIME 2 &amp; PICRUSt2 Options</h2>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <span style="font-size:0.77rem; font-weight:600; color:#475569;">5' Primer Trimming (Cutadapt)</span>
+        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px; font-size:0.72rem;" onclick="fillV3V4()">Fill V3–V4 (341F/805R)</button>
+      </div>
+      <div class="opt-grid">
+        <div class="opt-field">
+          <label>Forward Primer (5'&rarr;3')</label>
+          <input type="text" id="seq-primer-f" placeholder="Optional (e.g. CCTACGGGNGGCWGCAG)" />
+        </div>
+        <div class="opt-field">
+          <label>Reverse Primer (5'&rarr;3')</label>
+          <input type="text" id="seq-primer-r" placeholder="Optional (e.g. GACTACHVGGGTATCTAATCC)" />
+        </div>
+        <div class="opt-field">
+          <label>DADA2 Trim Left F / R</label>
+          <div style="display:flex; gap:4px;">
+            <input type="number" id="seq-trim-f" value="0" min="0" max="60" title="trim-left-f" />
+            <input type="number" id="seq-trim-r" value="0" min="0" max="60" title="trim-left-r" />
+          </div>
+        </div>
+        <div class="opt-field">
+          <label>DADA2 Trunc Len F / R</label>
+          <div style="display:flex; gap:4px;">
+            <input type="number" id="seq-trunc-f" value="0" min="0" max="300" title="0 = no truncation" />
+            <input type="number" id="seq-trunc-r" value="0" min="0" max="300" title="0 = no truncation" />
+          </div>
+        </div>
+        <div class="opt-field">
+          <label>FASTA Identity</label>
+          <select id="seq-fasta-id">
+            <option value="1.0" selected>100% (Exact ASVs)</option>
+            <option value="0.99">99% OTUs (VSEARCH)</option>
+            <option value="0.97">97% OTUs (VSEARCH)</option>
+          </select>
+        </div>
+        <div class="opt-field">
+          <label>CPU Threads / DPI</label>
+          <div style="display:flex; gap:4px;">
+            <input type="number" id="seq-threads" value="4" min="1" max="32" title="CPU threads" />
+            <select id="seq-dpi"><option value="300" selected>300</option><option value="600">600</option></select>
+          </div>
+        </div>
+      </div>
+
+      <label class="chk-row">
+        <input type="checkbox" id="seq-picrust" />
+        <span>Run PICRUSt2 Functional &amp; Resistome Pipeline (generates KO/MetaCyc CSVs + Figs 5 &amp; 6)</span>
+      </label>
+
+      <div class="action-bar">
+        <button id="btnRunSeq" class="btn btn-primary" onclick="runUploadedSeq()">
+          Run Full QIIME 2 Pipeline &amp; Generate Figures
+        </button>
+      </div>
+    </div>
+
+    <!-- LEFT SIDEBAR: MODE 2 (PREPROCESSED CSV/TSV) -->
+    <div id="sidebar-csv" class="panel" style="display:none;">
+      <h2>1. Upload Preprocessed Tables (CSV / TSV)</h2>
+
+      <div class="upload-slot" id="slot-metadata">
+        <div class="upload-header">
+          <label>Sample Metadata (Figures 1–6)</label>
+          <a class="template-link" href="/sample_data/sample_metadata.csv" download>Template CSV</a>
+        </div>
+        <div class="upload-hint">Columns: SampleID, Season, SampleType/Habitat, Salinity, pH, etc.</div>
+        <input type="file" id="file-metadata" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('metadata')" />
+      </div>
+
+      <div class="upload-slot" id="slot-asv_table">
+        <div class="upload-header">
+          <label>16S ASV / Feature Table (Figures 2–4)</label>
+          <a class="template-link" href="/sample_data/asv_counts_with_taxonomy.csv" download>Template CSV</a>
+        </div>
+        <div class="upload-hint">ASV counts (with Taxon column, or upload separate Taxonomy below)</div>
+        <input type="file" id="file-asv_table" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('asv_table')" />
+      </div>
+
+      <div class="upload-slot" id="slot-taxonomy">
+        <div class="upload-header">
+          <label>16S Taxonomy Table (Optional)</label>
+          <a class="template-link" href="/sample_data/taxonomy.tsv" download>Template TSV</a>
+        </div>
+        <div class="upload-hint">Only needed if ASV table does not already contain a Taxon column</div>
+        <input type="file" id="file-taxonomy" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('taxonomy')" />
+      </div>
+
+      <div class="upload-slot" id="slot-picrust_pathways">
+        <div class="upload-header">
+          <label>PICRUSt2 Pathways (Figure 5)</label>
+          <a class="template-link" href="/sample_data/picrust2_pathways.tsv.gz" download>Template TSV.GZ</a>
+        </div>
+        <div class="upload-hint">Unstratified MetaCyc pathway abundance (path_abun_unstrat.tsv/.gz)</div>
+        <input type="file" id="file-picrust_pathways" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('picrust_pathways')" />
+      </div>
+
+      <div class="upload-slot" id="slot-picrust_ko">
+        <div class="upload-header">
+          <label>PICRUSt2 KEGG Orthologs (Figures 5–6)</label>
+          <a class="template-link" href="/sample_data/picrust2_ko.tsv.gz" download>Template TSV.GZ</a>
+        </div>
+        <div class="upload-hint">Unstratified KO metagenome table (pred_metagenome_unstrat.tsv/.gz)</div>
+        <input type="file" id="file-picrust_ko" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('picrust_ko')" />
+      </div>
+
+      <div class="upload-slot" id="slot-ast_table">
+        <div class="upload-header">
+          <label>Isolate Kirby–Bauer AST CSV (Figures 6–7)</label>
+          <a class="template-link" href="/sample_data/isolate_ast_profiles.csv" download>Template CSV</a>
+        </div>
+        <div class="upload-hint">Isolate rows with Habitat, Season, Organism, and Resistant/Sensitive columns</div>
+        <input type="file" id="file-ast_table" accept=".csv,.tsv,.txt,.gz" onchange="markSlot('ast_table')" />
+      </div>
+
+      <h2 style="margin-top: 16px;">2. Plot Settings</h2>
+      <div class="opt-grid">
+        <div class="opt-field">
+          <label>Export Resolution</label>
+          <select id="opt-dpi">
+            <option value="300" selected>300 DPI (Publication)</option>
+            <option value="600">600 DPI (High-Res)</option>
+          </select>
+        </div>
+        <div class="opt-field">
+          <label>Min ASV Prevalence</label>
+          <input type="number" id="opt-prev" value="2" min="1" max="10" />
+        </div>
+        <div class="opt-field">
+          <label>Top Taxa in Barplot</label>
+          <input type="number" id="opt-topn" value="10" min="5" max="20" />
+        </div>
+        <div class="opt-field">
+          <label>Primary Group Col</label>
+          <input type="text" id="opt-season" placeholder="Auto (e.g. Season)" />
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button id="btnGenerate" class="btn btn-primary" onclick="runUploaded()">
+          Generate Figures from CSV/TSV Tables
+        </button>
+      </div>
+    </div>
+
+    <!-- RIGHT WORKSPACE: PROGRESS CONSOLE + CSV TABLES + FIGURE GALLERY -->
+    <div>
+      <div id="statusBox" class="status-box"></div>
+
+      <!-- Live Bioinformatics Progress & Log Console -->
+      <div id="progressCard" class="progress-card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong id="progStepText" style="font-size:0.94rem;">Initializing QIIME 2 pipeline...</strong>
+          <span id="progPctText" style="font-size:0.86rem; color:#38bdf8; font-weight:700;">0%</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="progBarFill" class="progress-bar-fill"></div>
+        </div>
+        <div id="logConsole" class="log-console"></div>
+      </div>
+
+      <div id="galleryToolbar" class="toolbar-top" style="display:none;">
+        <div>
+          <strong id="figCountLabel" style="color:var(--navy); font-size:1.06rem;"></strong>
+          <div id="schemaSummary" style="font-size:0.8rem; color:var(--muted);"></div>
+        </div>
+        <a id="btnDownloadZip" class="btn btn-primary" href="#" download="Complete_Microbiome_Results_and_Figures.zip">
+          &#11015; Download All CSV Results + PNGs + Vector PDFs (.ZIP)
+        </a>
+      </div>
+
+      <!-- Generated CSV Result Tables Explorer -->
+      <div id="csvPanel" class="csv-panel">
+        <h3>Generated CSV Result Tables (QIIME 2 / Diversity / Taxonomy / Functional Stats)</h3>
+        <div id="csvGrid" class="csv-grid"></div>
+      </div>
+
+      <!-- Figure Gallery -->
+      <div id="gallery">
+        <div class="panel empty-state">
+          <h3>Submit Raw FASTQ / FASTA Sequences or Preprocessed CSV Tables</h3>
+          <p>In <strong>Mode 1</strong>, upload raw paired/single-end FASTQ or FASTA files plus Sample Metadata to run primer trimming, QIIME 2 denoising/dereplication, SILVA 138 classification, optional PICRUSt2 inference, CSV table generation, and 300-DPI figure rendering automatically.</p>
+          <div class="badge-list">
+            <span class="badge">Cutadapt Primer Trimming</span>
+            <span class="badge">QIIME 2 DADA2 / VSEARCH</span>
+            <span class="badge">SILVA 138.1 Taxonomy</span>
+            <span class="badge">PICRUSt2 Pathways &amp; Resistome</span>
+            <span class="badge">10+ Automated CSV Result Tables</span>
+            <span class="badge">7 Publication PNG + Vector PDF Figures</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const FILE_KEYS = ["metadata", "asv_table", "taxonomy", "picrust_pathways", "picrust_ko", "ast_table"];
+    let pollTimer = null;
+
+    async function checkCapabilities() {
+      try {
+        const r = await fetch("/api/capabilities");
+        const d = await r.json();
+        if (d.ok && d.capabilities) {
+          const c = d.capabilities;
+          const wrap = document.getElementById("capPills");
+          wrap.innerHTML = `
+            <span class="cap-pill ${c.has_qiime2 ? 'ok' : ''}">QIIME 2: ${c.has_qiime2 ? 'Ready' : 'Not installed'}</span>
+            <span class="cap-pill ${c.has_silva_classifier ? 'ok' : ''}">SILVA 138 Classifier: ${c.has_silva_classifier ? 'Ready' : 'Missing'}</span>
+            <span class="cap-pill ${c.has_picrust2 ? 'ok' : ''}">PICRUSt2: ${c.has_picrust2 ? 'Ready' : 'Not installed'}</span>
+          `;
+        }
+      } catch (e) {}
+    }
+    checkCapabilities();
+
+    function switchMode(mode) {
+      document.getElementById("tabBtn-seq").classList.toggle("active", mode === "seq");
+      document.getElementById("tabBtn-csv").classList.toggle("active", mode === "csv");
+      document.getElementById("sidebar-seq").style.display = (mode === "seq") ? "block" : "none";
+      document.getElementById("sidebar-csv").style.display = (mode === "csv") ? "block" : "none";
+    }
+
+    function fillV3V4() {
+      document.getElementById("seq-primer-f").value = "CCTACGGGNGGCWGCAG";
+      document.getElementById("seq-primer-r").value = "GACTACHVGGGTATCTAATCC";
+    }
+
+    function markSlot(key) {
+      markGeneric("file-" + key, "slot-" + key);
+    }
+    function markGeneric(inpId, slotId) {
+      const inp = document.getElementById(inpId);
+      const slot = document.getElementById(slotId);
+      if (inp.files && inp.files.length > 0) slot.classList.add("has-file");
+      else slot.classList.remove("has-file");
+    }
+
+    function setStatus(kind, msg) {
+      const box = document.getElementById("statusBox");
+      if (!msg) { box.className = "status-box"; box.style.display = "none"; return; }
+      box.className = "status-box status-" + kind;
+      box.style.display = "block";
+      box.textContent = msg;
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: file.name, b64: (reader.result.split(",")[1] || "") });
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function getSeqParams() {
+      return {
+        primer_f: document.getElementById("seq-primer-f").value.trim(),
+        primer_r: document.getElementById("seq-primer-r").value.trim(),
+        trim_left_f: parseInt(document.getElementById("seq-trim-f").value || "0", 10),
+        trim_left_r: parseInt(document.getElementById("seq-trim-r").value || "0", 10),
+        trunc_len_f: parseInt(document.getElementById("seq-trunc-f").value || "0", 10),
+        trunc_len_r: parseInt(document.getElementById("seq-trunc-r").value || "0", 10),
+        fasta_identity: parseFloat(document.getElementById("seq-fasta-id").value || "1.0"),
+        threads: parseInt(document.getElementById("seq-threads").value || "4", 10),
+        dpi: parseInt(document.getElementById("seq-dpi").value || "300", 10),
+        run_picrust2: document.getElementById("seq-picrust").checked,
+        min_prev: 2
+      };
+    }
+
+    function setAllButtonsDisabled(dis) {
+      ["btnRunSeq", "btnGenerate", "btnSeqDemoTop", "btnCsvDemoTop"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = dis;
+      });
+    }
+
+    async function runSeqDemo() {
+      switchMode("seq");
+      setAllButtonsDisabled(true);
+      setStatus("info", "Starting live FASTA -> QIIME 2 -> SILVA 138 pipeline job...");
+      document.getElementById("progressCard").style.display = "block";
+      try {
+        const resp = await fetch("/api/seq_job/demo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ params: getSeqParams() })
+        });
+        const d = await resp.json();
+        if (!d.ok) {
+          setStatus("err", d.error || "Failed to start demo job.");
+          setAllButtonsDisabled(false);
+          return;
+        }
+        pollSeqJob(d.job_id);
+      } catch (e) {
+        setStatus("err", "Failed to launch job: " + e);
+        setAllButtonsDisabled(false);
+      }
+    }
+
+    async function runUploadedSeq() {
+      const fMeta = document.getElementById("file-seq_meta");
+      const fSeqs = document.getElementById("file-seq_files");
+      const fAst  = document.getElementById("file-seq_ast");
+      if (!fMeta.files || fMeta.files.length === 0) {
+        setStatus("err", "Please upload your Sample Metadata CSV/TSV file first.");
+        return;
+      }
+      if (!fSeqs.files || fSeqs.files.length === 0) {
+        setStatus("err", "Please select one or more FASTQ / FASTA / .ZIP sequence files.");
+        return;
+      }
+
+      setAllButtonsDisabled(true);
+      setStatus("info", `Encoding and uploading ${fSeqs.files.length} sequence file(s)...`);
+      document.getElementById("progressCard").style.display = "block";
+
+      try {
+        const mdPayload = await readFileAsBase64(fMeta.files[0]);
+        const seqPayloads = [];
+        for (let i = 0; i < fSeqs.files.length; i++) {
+          seqPayloads.push(await readFileAsBase64(fSeqs.files[i]));
+        }
+        const astPayload = (fAst.files && fAst.files.length > 0) ? await readFileAsBase64(fAst.files[0]) : null;
+
+        const resp = await fetch("/api/seq_job/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            metadata: mdPayload,
+            seq_files: seqPayloads,
+            ast_table: astPayload,
+            params: getSeqParams()
+          })
+        });
+        const d = await resp.json();
+        if (!d.ok) {
+          setStatus("err", d.error || "Failed to start pipeline.");
+          setAllButtonsDisabled(false);
+          return;
+        }
+        pollSeqJob(d.job_id);
+      } catch (e) {
+        setStatus("err", "Upload failed: " + e);
+        setAllButtonsDisabled(false);
+      }
+    }
+
+    function pollSeqJob(jobId) {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
+        try {
+          const r = await fetch(`/api/seq_job/status?job_id=${encodeURIComponent(jobId)}`);
+          const d = await r.json();
+          if (!d.ok) return;
+
+          document.getElementById("progStepText").textContent = d.current_step || "Running...";
+          document.getElementById("progPctText").textContent = `${d.step_pct || 0}%`;
+          document.getElementById("progBarFill").style.width = `${d.step_pct || 0}%`;
+
+          const logEl = document.getElementById("logConsole");
+          logEl.textContent = (d.logs || []).join("\n");
+          logEl.scrollTop = logEl.scrollHeight;
+
+          if (d.state === "done") {
+            clearInterval(pollTimer);
+            setAllButtonsDisabled(false);
+            if (d.result) handleResponse(d.result);
+          } else if (d.state === "error") {
+            clearInterval(pollTimer);
+            setAllButtonsDisabled(false);
+            setStatus("err", d.error || "Bioinformatics pipeline encountered an error.");
+          }
+        } catch (err) {}
+      }, 1500);
+    }
+
+    function getCsvOptions() {
+      return {
+        dpi: parseInt(document.getElementById("opt-dpi").value || "300", 10),
+        min_prev: parseInt(document.getElementById("opt-prev").value || "2", 10),
+        top_n_taxa: parseInt(document.getElementById("opt-topn").value || "10", 10),
+        season_col: document.getElementById("opt-season").value.trim() || null
+      };
+    }
+
+    async function runDemo() {
+      setAllButtonsDisabled(true);
+      document.getElementById("progressCard").style.display = "none";
+      setStatus("info", "Generating all 7 publication figures from synthetic CSV/TSV demo dataset...");
+      try {
+        const resp = await fetch("/api/demo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ options: getCsvOptions() })
+        });
+        handleResponse(await resp.json());
+      } catch (err) {
+        setStatus("err", "Request failed: " + err);
+      } finally {
+        setAllButtonsDisabled(false);
+      }
+    }
+
+    async function runUploaded() {
+      const filesPayload = {};
+      let count = 0;
+      for (const k of FILE_KEYS) {
+        const inp = document.getElementById("file-" + k);
+        if (inp.files && inp.files.length > 0) {
+          filesPayload[k] = await readFileAsBase64(inp.files[0]);
+          count++;
+        }
+      }
+      if (count === 0) {
+        setStatus("err", "Please select at least one CSV/TSV file.");
+        return;
+      }
+      setAllButtonsDisabled(true);
+      document.getElementById("progressCard").style.display = "none";
+      setStatus("info", "Rendering publication figures from uploaded tables...");
+      try {
+        const resp = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ files: filesPayload, options: getCsvOptions() })
+        });
+        handleResponse(await resp.json());
+      } catch (err) {
+        setStatus("err", "Upload processing failed: " + err);
+      } finally {
+        setAllButtonsDisabled(false);
+      }
+    }
+
+    function buildMiniTable(rows) {
+      if (!rows || rows.length === 0) return "";
+      const cols = Object.keys(rows[0]);
+      let html = '<table class="mini-table"><thead><tr>';
+      cols.forEach(c => { html += `<th>${c}</th>`; });
+      html += '</tr></thead><tbody>';
+      rows.forEach(r => {
+        html += '<tr>';
+        cols.forEach(c => { html += `<td>${r[c]}</td>`; });
+        html += '</tr>';
+      });
+      html += '</tbody></table>';
+      return html;
+    }
+
+    function handleResponse(data) {
+      if (!data.ok) {
+        setStatus("err", data.error || "Failed to generate results.");
+        return;
+      }
+      const csvCount = (data.csv_tables || []).length;
+      const warnText = (data.warnings && data.warnings.length) ? (" | Notes: " + data.warnings.join("; ")) : "";
+      setStatus("ok", `Success! Generated ${data.figures.length} publication figure(s)` + (csvCount ? ` and ${csvCount} CSV result tables` : "") + `.${warnText}`);
+
+      const toolbar = document.getElementById("galleryToolbar");
+      toolbar.style.display = "flex";
+      document.getElementById("figCountLabel").textContent =
+        `${data.figures.length} Publication Figures` + (csvCount ? ` + ${csvCount} CSV Tables Ready` : " Ready");
+      if (data.schema) {
+        document.getElementById("schemaSummary").textContent =
+          `Schema — ID: ${data.schema.id_col} | Group 1: ${data.schema.season_col || "None"} | Group 2: ${data.schema.habitat_col || "None"} | Env: ${(data.schema.env_cols || []).join(", ") || "None"}`;
+      }
+      document.getElementById("btnDownloadZip").href = "data:application/zip;base64," + data.zip_b64;
+
+      // Render CSV Result Tables Panel if present
+      const csvPanel = document.getElementById("csvPanel");
+      const csvGrid = document.getElementById("csvGrid");
+      if (csvCount > 0) {
+        csvPanel.style.display = "block";
+        csvGrid.innerHTML = "";
+        data.csv_tables.forEach(t => {
+          const item = document.createElement("div");
+          item.className = "csv-item";
+          item.innerHTML = `
+            <div>
+              <div class="csv-item-name">${t.filename}</div>
+              <div class="csv-item-meta">${t.rows} rows &times; ${t.cols} cols</div>
+            </div>
+            <a class="btn btn-outline btn-sm" href="data:text/csv;base64,${t.csv_b64}" download="${t.filename}">CSV</a>
+          `;
+          csvGrid.appendChild(item);
+        });
+      } else {
+        csvPanel.style.display = "none";
+      }
+
+      // Render Figures
+      const gal = document.getElementById("gallery");
+      gal.innerHTML = "";
+      data.figures.forEach(fig => {
+        const pngUrl = "data:image/png;base64," + fig.png_b64;
+        const pdfUrl = "data:application/pdf;base64," + fig.pdf_b64;
+        const csvBtn = fig.stats_csv_b64
+          ? `<a class="btn btn-outline btn-sm" href="data:text/csv;base64,${fig.stats_csv_b64}" download="${fig.filename}_Stats.csv">Stats CSV</a>`
+          : "";
+        const drawer = (fig.stats_preview && fig.stats_preview.length)
+          ? `<details class="stats-drawer"><summary>Preview underlying statistics (${fig.stats_preview.length} rows shown)</summary>${buildMiniTable(fig.stats_preview)}</details>`
+          : "";
+
+        const card = document.createElement("div");
+        card.className = "fig-card";
+        card.innerHTML = `
+          <div class="fig-card-header">
+            <h3>${fig.title}</h3>
+            <div class="dl-group">
+              <a class="btn btn-primary btn-sm" href="${pngUrl}" download="${fig.filename}.png">Download PNG</a>
+              <a class="btn btn-outline btn-sm" href="${pdfUrl}" download="${fig.filename}.pdf">Vector PDF</a>
+              ${csvBtn}
+            </div>
+          </div>
+          <div class="fig-img-wrap">
+            <a href="${pngUrl}" target="_blank" title="Click to open full-resolution PNG in new tab">
+              <img src="${pngUrl}" alt="${fig.title}" />
+            </a>
+          </div>
+          ${drawer}
+        `;
+        gal.appendChild(card);
+      });
+    }
+  </script>
+</body>
+</html>
