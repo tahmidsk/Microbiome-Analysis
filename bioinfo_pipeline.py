@@ -22,6 +22,7 @@ from scipy.stats import mannwhitneyu
 from scipy.spatial.distance import pdist, squareform
 
 import figure_engine as fe
+import cloud_seq_engine as cse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -50,6 +51,7 @@ def get_capabilities():
     if not os.path.isfile(picrust_exe):
         picrust_exe = shutil.which("picrust2_pipeline.py") or ""
     clf_path = next((p for p in CANDIDATE_CLASSIFIERS if p and os.path.isfile(p)), "")
+    has_cloud_db = os.path.isfile(cse.CLOUD_DB_PATH)
     return {
         "has_qiime2": bool(qiime_exe),
         "qiime_exe": qiime_exe,
@@ -58,6 +60,7 @@ def get_capabilities():
         "picrust_exe": picrust_exe,
         "has_silva_classifier": bool(clf_path),
         "classifier_path": clf_path,
+        "has_cloud_engine": has_cloud_db,
     }
 
 
@@ -445,16 +448,18 @@ def execute_sequence_job(job_id, md_tuple, seq_files_list, ast_tuple=None, param
     work_dir = tempfile.mkdtemp(prefix="microbiome_job_")
 
     try:
-        if not caps["has_qiime2"]:
-            raise RuntimeError("QIIME 2 is not installed on this server. Run locally where the 'amplicon' conda environment is available.")
+        use_native_q2 = bool(caps["has_qiime2"] and caps["has_silva_classifier"] and not params.get("force_cloud_engine"))
+        if not use_native_q2 and not caps.get("has_cloud_engine"):
+            raise RuntimeError("Neither native QIIME 2 nor cloud_ref_db.json.gz is available on this server.")
 
         qiime_exe = caps["qiime_exe"]
-        qiime_bin_dir = os.path.dirname(qiime_exe)
-        biom_exe = os.path.join(qiime_bin_dir, "biom")
+        qiime_bin_dir = os.path.dirname(qiime_exe) if qiime_exe else ""
+        biom_exe = os.path.join(qiime_bin_dir, "biom") if qiime_bin_dir else ""
         cutadapt_exe = caps["cutadapt_exe"]
 
         env_q2 = os.environ.copy()
-        env_q2["PATH"] = qiime_bin_dir + ":" + env_q2.get("PATH", "")
+        if qiime_bin_dir:
+            env_q2["PATH"] = qiime_bin_dir + ":" + env_q2.get("PATH", "")
         env_q2["MPLBACKEND"] = "Agg"
 
         threads = int(params.get("threads", min(4, os.cpu_count() or 2)))
@@ -469,8 +474,9 @@ def execute_sequence_job(job_id, md_tuple, seq_files_list, ast_tuple=None, param
         dpi = int(params.get("dpi", 300))
         min_prev = int(params.get("min_prev", 2))
 
-        _update_job(job_id, state="running", step_pct=5, current_step="Parsing Sample Metadata & staging sequence files...",
-                    append_log="[1/6] Parsing sample metadata and inspecting uploaded sequence files...")
+        engine_name = "Native QIIME 2 + SILVA 138" if use_native_q2 else "Cloud 1-GB-Safe 16S Engine (SILVA 138 + PICRUSt2 Reference DB)"
+        _update_job(job_id, state="running", step_pct=5, current_step=f"Parsing Sample Metadata & staging sequences ({engine_name})...",
+                    append_log=f"[1/6] Engine: {engine_name}")
 
         md = fe.read_flexible_table(md_tuple[1], md_tuple[0])
         schema = fe.detect_metadata_schema(md)
@@ -484,240 +490,261 @@ def execute_sequence_job(job_id, md_tuple, seq_files_list, ast_tuple=None, param
         _update_job(job_id, step_pct=12, append_log=f"Detected sequence input mode: {seq_mode}")
 
         stats_df = None
-
-        # ======================================================================
-        # PATH A: PAIRED-END FASTQ -> QIIME 2 IMPORT -> TRIM -> DADA2
-        # ======================================================================
-        if seq_mode == "paired_fastq":
-            manifest_p = os.path.join(work_dir, "manifest_pe.tsv")
-            with open(manifest_p, "w", encoding="utf-8") as mf:
-                mf.write("sample-id\tforward-absolute-filepath\treverse-absolute-filepath\n")
-                for sid, (r1, r2) in staged.items():
-                    mf.write(f"{sid}\t{r1}\t{r2}\n")
-            _update_job(job_id, step_pct=18, current_step=f"Importing {len(staged)} paired-end FASTQ samples into QIIME 2...")
-            demux_qza = os.path.join(work_dir, "demux_pe.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "tools", "import",
-                "--type", "SampleData[PairedEndSequencesWithQuality]",
-                "--input-path", manifest_p,
-                "--output-path", demux_qza,
-                "--input-format", "PairedEndFastqManifestPhred33V2"
-            ], env_q2, work_dir, "QIIME 2 Paired-End Import")
-
-            if primer_f and primer_r:
-                _update_job(job_id, step_pct=26, current_step="Trimming 5' primers with qiime cutadapt trim-paired...")
-                trimmed_qza = os.path.join(work_dir, "demux_trimmed.qza")
-                _run_cmd_logged(job_id, [
-                    qiime_exe, "cutadapt", "trim-paired",
-                    "--i-demultiplexed-sequences", demux_qza,
-                    "--p-front-f", primer_f,
-                    "--p-front-r", primer_r,
-                    "--p-cores", str(threads),
-                    "--o-trimmed-sequences", trimmed_qza
-                ], env_q2, work_dir, "Cutadapt Primer Trimming")
-                demux_qza = trimmed_qza
-
-            _update_job(job_id, step_pct=38, current_step="Running QIIME 2 DADA2 paired-end denoising & chimera removal...")
-            table_qza = os.path.join(work_dir, "table.qza")
-            repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
-            dstats_qza = os.path.join(work_dir, "denoising-stats.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "dada2", "denoise-paired",
-                "--i-demultiplexed-seqs", demux_qza,
-                "--p-trim-left-f", str(trim_left_f),
-                "--p-trim-left-r", str(trim_left_r),
-                "--p-trunc-len-f", str(trunc_len_f),
-                "--p-trunc-len-r", str(trunc_len_r),
-                "--p-n-threads", str(threads),
-                "--o-table", table_qza,
-                "--o-representative-sequences", repseqs_qza,
-                "--o-denoising-stats", dstats_qza
-            ], env_q2, work_dir, "DADA2 Paired-End Denoising")
-
-            dstats_dir = os.path.join(work_dir, "dstats_exp")
-            _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", dstats_qza, "--output-path", dstats_dir], env_q2, work_dir, "Export DADA2 Stats")
-            st_file = os.path.join(dstats_dir, "stats.tsv")
-            if os.path.isfile(st_file):
-                lines = [ln for ln in open(st_file, encoding="utf-8") if not ln.startswith("#q2:")]
-                stats_df = pd.read_csv(io.StringIO("".join(lines)), sep="\t", index_col=0)
-
-        # ======================================================================
-        # PATH B: SINGLE-END FASTQ -> QIIME 2 IMPORT -> TRIM -> DADA2
-        # ======================================================================
-        elif seq_mode == "single_fastq":
-            manifest_p = os.path.join(work_dir, "manifest_se.tsv")
-            with open(manifest_p, "w", encoding="utf-8") as mf:
-                mf.write("sample-id\tabsolute-filepath\n")
-                for sid, r1 in staged.items():
-                    mf.write(f"{sid}\t{r1}\n")
-            _update_job(job_id, step_pct=18, current_step=f"Importing {len(staged)} single-end FASTQ samples into QIIME 2...")
-            demux_qza = os.path.join(work_dir, "demux_se.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "tools", "import",
-                "--type", "SampleData[SequencesWithQuality]",
-                "--input-path", manifest_p,
-                "--output-path", demux_qza,
-                "--input-format", "SingleEndFastqManifestPhred33V2"
-            ], env_q2, work_dir, "QIIME 2 Single-End Import")
-
-            if primer_f:
-                _update_job(job_id, step_pct=26, current_step="Trimming 5' primer with qiime cutadapt trim-single...")
-                trimmed_qza = os.path.join(work_dir, "demux_trimmed.qza")
-                _run_cmd_logged(job_id, [
-                    qiime_exe, "cutadapt", "trim-single",
-                    "--i-demultiplexed-sequences", demux_qza,
-                    "--p-front", primer_f,
-                    "--p-cores", str(threads),
-                    "--o-trimmed-sequences", trimmed_qza
-                ], env_q2, work_dir, "Cutadapt Single-End Trimming")
-                demux_qza = trimmed_qza
-
-            _update_job(job_id, step_pct=38, current_step="Running QIIME 2 DADA2 single-end denoising...")
-            table_qza = os.path.join(work_dir, "table.qza")
-            repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
-            dstats_qza = os.path.join(work_dir, "denoising-stats.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "dada2", "denoise-single",
-                "--i-demultiplexed-seqs", demux_qza,
-                "--p-trim-left", str(trim_left_f),
-                "--p-trunc-len", str(trunc_len_f),
-                "--p-n-threads", str(threads),
-                "--o-table", table_qza,
-                "--o-representative-sequences", repseqs_qza,
-                "--o-denoising-stats", dstats_qza
-            ], env_q2, work_dir, "DADA2 Single-End Denoising")
-
-        # ======================================================================
-        # PATH C: FASTA -> CUTADAPT PRIMER TRIM -> QIIME 2 VSEARCH DEREPLICATE / OTU
-        # ======================================================================
-        elif seq_mode == "demux_fasta":
-            fna_in = staged
-            if (primer_f or trim_left_f > 0) and cutadapt_exe:
-                _update_job(job_id, step_pct=20, current_step="Trimming primers/adapters from FASTA sequences with Cutadapt...")
-                trimmed_fna = os.path.join(work_dir, "trimmed_demux.fna")
-                ca_cmd = [cutadapt_exe, "-j", str(threads)]
-                if primer_f:
-                    ca_cmd += ["-g", primer_f]
-                if primer_r:
-                    # Reverse-complement of reverse primer at 3' end if full amplicon FASTA
-                    rc_map = str.maketrans("ACGTURYKMSWBDHVN", "TGCAAYRMKSWVHDBN")
-                    ca_cmd += ["-a", primer_r.translate(rc_map)[::-1]]
-                if trim_left_f > 0:
-                    ca_cmd += ["-u", str(trim_left_f)]
-                ca_cmd += ["-m", "100", "-o", trimmed_fna, fna_in]
-                _run_cmd_logged(job_id, ca_cmd, env_q2, work_dir, "Cutadapt FASTA Trimming")
-                fna_in = trimmed_fna
-
-            _update_job(job_id, step_pct=30, current_step="Importing FASTA into QIIME 2 & running VSEARCH dereplication...")
-            seqs_qza = os.path.join(work_dir, "seqs.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "tools", "import",
-                "--input-path", fna_in,
-                "--output-path", seqs_qza,
-                "--type", "SampleData[Sequences]"
-            ], env_q2, work_dir, "QIIME 2 FASTA Import")
-
-            table_qza = os.path.join(work_dir, "table.qza")
-            repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
-            _run_cmd_logged(job_id, [
-                qiime_exe, "vsearch", "dereplicate-sequences",
-                "--i-sequences", seqs_qza,
-                "--o-dereplicated-table", table_qza,
-                "--o-dereplicated-sequences", repseqs_qza
-            ], env_q2, work_dir, "VSEARCH Dereplication")
-
-            if otu_id < 1.0:
-                _update_job(job_id, step_pct=40, current_step=f"Clustering FASTA features de novo at {otu_id*100:.1f}% identity...")
-                c_table = os.path.join(work_dir, "table_otu.qza")
-                c_seqs = os.path.join(work_dir, "rep-seqs_otu.qza")
-                _run_cmd_logged(job_id, [
-                    qiime_exe, "vsearch", "cluster-features-de-novo",
-                    "--i-table", table_qza,
-                    "--i-sequences", repseqs_qza,
-                    "--p-perc-identity", str(otu_id),
-                    "--p-threads", str(threads),
-                    "--o-clustered-table", c_table,
-                    "--o-clustered-sequences", c_seqs
-                ], env_q2, work_dir, "VSEARCH De Novo Clustering")
-                table_qza, repseqs_qza = c_table, c_seqs
-
-        else:
-            raise ValueError("Unmultiplexed single FASTA uploaded without sample prefixes (>SampleID_1). Please upload per-sample FASTA/FASTQ files (or a .zip of per-sample FASTA/FASTQ files) or a multiplexed FASTA with >SampleID_1 headers.")
-
-        # ======================================================================
-        # STEP 3: TAXONOMIC CLASSIFICATION (SILVA 138.1) & EXPORT
-        # ======================================================================
-        if not caps["has_silva_classifier"]:
-            raise RuntimeError("SILVA 138 classifier (.qza) was not found. Set SILVA_CLASSIFIER_QZA or place silva-138-99-nb-classifier.qza in classifiers/.")
-
-        _update_job(job_id, step_pct=55, current_step="Classifying representative sequences against SILVA 138.1...")
-        tax_qza = os.path.join(work_dir, "taxonomy.qza")
-        _run_cmd_logged(job_id, [
-            qiime_exe, "feature-classifier", "classify-sklearn",
-            "--i-classifier", caps["classifier_path"],
-            "--i-reads", repseqs_qza,
-            "--p-n-jobs", str(threads),
-            "--o-classification", tax_qza
-        ], env_q2, work_dir, "SILVA 138 Taxonomic Classification")
-
-        _update_job(job_id, step_pct=68, current_step="Exporting QIIME 2 feature table, sequences, and taxonomy...")
-        exp_dir = os.path.join(work_dir, "exported")
-        _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", table_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Feature Table")
-        _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", repseqs_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Rep Seqs")
-        _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", tax_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Taxonomy")
-
-        ft_tsv = os.path.join(exp_dir, "feature-table.tsv")
-        _run_cmd_logged(job_id, [biom_exe, "convert", "-i", os.path.join(exp_dir, "feature-table.biom"), "-o", ft_tsv, "--to-tsv"], env_q2, work_dir, "BIOM to TSV")
-
-        raw_asv_df = fe.read_flexible_table(open(ft_tsv, "rb").read(), "feature-table.tsv", index_col=0)
-        tax_df = fe.read_flexible_table(open(os.path.join(exp_dir, "taxonomy.tsv"), "rb").read(), "taxonomy.tsv", index_col=0)
-
-        # Prepare clean bacterial FASTA & TSV for optional PICRUSt2
         pwy_df = None
         ko_df = None
         nsti_df = None
+        exp_dir = os.path.join(work_dir, "exported")
+        os.makedirs(exp_dir, exist_ok=True)
+        ft_tsv = os.path.join(exp_dir, "feature-table.tsv")
 
-        if run_picrust:
-            if not caps["has_picrust2"]:
-                _update_job(job_id, append_log="WARNING: PICRUSt2 binary not found; skipping PICRUSt2 step.")
-            else:
-                _update_job(job_id, step_pct=76, current_step="Running PICRUSt2 functional & resistome inference (KO, EC, MetaCyc)...")
-                _, bact_counts_tmp, _ = compute_comprehensive_csv_tables(md, schema, raw_asv_df, tax_df, min_prev=1)
-                clean_ids = set(bact_counts_tmp.index.astype(str))
+        if not use_native_q2:
+            # ==================================================================
+            # CLOUD 1-GB-SAFE PURE-PYTHON ENGINE (RUNS ON STREAMLIT CLOUD!)
+            # ==================================================================
+            _update_job(job_id, step_pct=30, current_step="Running Cloud 16S trimming, filtering, ASV dereplication & SILVA 138 classification...")
+            raw_asv_df, tax_df, stats_df, rep_seqs_dict, pwy_df, ko_df, nsti_df = cse.run_cloud_16s_pipeline(
+                seq_mode, staged, params, log_cb=lambda m: _update_job(job_id, append_log=m)
+            )
+            raw_asv_df.to_csv(ft_tsv, sep="\t")
+            tax_df.to_csv(os.path.join(exp_dir, "taxonomy.tsv"), sep="\t")
+            with open(os.path.join(exp_dir, "dna-sequences.fasta"), "w", encoding="utf-8") as f_out:
+                for aid, s in rep_seqs_dict.items():
+                    f_out.write(f">{aid}\n{s}\n")
+        else:
 
-                bact_tsv = os.path.join(work_dir, "feature-table_bacteria.tsv")
-                bact_counts_tmp.to_csv(bact_tsv, sep="\t")
-
-                bact_fasta = os.path.join(work_dir, "rep-seqs_bacteria.fasta")
-                with open(os.path.join(exp_dir, "dna-sequences.fasta"), "r", encoding="utf-8") as fin, open(bact_fasta, "w", encoding="utf-8") as fout:
-                    keep = False
-                    for ln in fin:
-                        if ln.startswith(">"):
-                            fid = ln[1:].strip().split()[0]
-                            keep = (fid in clean_ids)
-                        if keep:
-                            fout.write(ln)
-
-                pic_out = os.path.join(work_dir, "picrust2_out")
-                env_pic = os.environ.copy()
-                env_pic["PATH"] = os.path.dirname(caps["picrust_exe"]) + ":" + env_pic.get("PATH", "")
+            # ======================================================================
+            # PATH A: PAIRED-END FASTQ -> QIIME 2 IMPORT -> TRIM -> DADA2
+            # ======================================================================
+            if seq_mode == "paired_fastq":
+                manifest_p = os.path.join(work_dir, "manifest_pe.tsv")
+                with open(manifest_p, "w", encoding="utf-8") as mf:
+                    mf.write("sample-id\tforward-absolute-filepath\treverse-absolute-filepath\n")
+                    for sid, (r1, r2) in staged.items():
+                        mf.write(f"{sid}\t{r1}\t{r2}\n")
+                _update_job(job_id, step_pct=18, current_step=f"Importing {len(staged)} paired-end FASTQ samples into QIIME 2...")
+                demux_qza = os.path.join(work_dir, "demux_pe.qza")
                 _run_cmd_logged(job_id, [
-                    caps["picrust_exe"],
-                    "-s", bact_fasta,
-                    "-i", bact_tsv,
-                    "-o", pic_out,
-                    "-p", str(threads)
-                ], env_pic, work_dir, "PICRUSt2 Pipeline")
+                    qiime_exe, "tools", "import",
+                    "--type", "SampleData[PairedEndSequencesWithQuality]",
+                    "--input-path", manifest_p,
+                    "--output-path", demux_qza,
+                    "--input-format", "PairedEndFastqManifestPhred33V2"
+                ], env_q2, work_dir, "QIIME 2 Paired-End Import")
 
-                pwy_p = os.path.join(pic_out, "pathways_out", "path_abun_unstrat.tsv.gz")
-                ko_p = os.path.join(pic_out, "KO_metagenome_out", "pred_metagenome_unstrat.tsv.gz")
-                nsti_p = os.path.join(pic_out, "marker_predicted_and_nsti.tsv.gz")
-                if os.path.isfile(pwy_p):
-                    pwy_df = fe.read_flexible_table(open(pwy_p, "rb").read(), "path_abun_unstrat.tsv.gz", index_col=0)
-                if os.path.isfile(ko_p):
-                    ko_df = fe.read_flexible_table(open(ko_p, "rb").read(), "pred_metagenome_unstrat.tsv.gz", index_col=0)
-                if os.path.isfile(nsti_p):
-                    nsti_df = fe.read_flexible_table(open(nsti_p, "rb").read(), "marker_predicted_and_nsti.tsv.gz", index_col=0)
+                if primer_f and primer_r:
+                    _update_job(job_id, step_pct=26, current_step="Trimming 5' primers with qiime cutadapt trim-paired...")
+                    trimmed_qza = os.path.join(work_dir, "demux_trimmed.qza")
+                    _run_cmd_logged(job_id, [
+                        qiime_exe, "cutadapt", "trim-paired",
+                        "--i-demultiplexed-sequences", demux_qza,
+                        "--p-front-f", primer_f,
+                        "--p-front-r", primer_r,
+                        "--p-cores", str(threads),
+                        "--o-trimmed-sequences", trimmed_qza
+                    ], env_q2, work_dir, "Cutadapt Primer Trimming")
+                    demux_qza = trimmed_qza
+
+                _update_job(job_id, step_pct=38, current_step="Running QIIME 2 DADA2 paired-end denoising & chimera removal...")
+                table_qza = os.path.join(work_dir, "table.qza")
+                repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
+                dstats_qza = os.path.join(work_dir, "denoising-stats.qza")
+                _run_cmd_logged(job_id, [
+                    qiime_exe, "dada2", "denoise-paired",
+                    "--i-demultiplexed-seqs", demux_qza,
+                    "--p-trim-left-f", str(trim_left_f),
+                    "--p-trim-left-r", str(trim_left_r),
+                    "--p-trunc-len-f", str(trunc_len_f),
+                    "--p-trunc-len-r", str(trunc_len_r),
+                    "--p-n-threads", str(threads),
+                    "--o-table", table_qza,
+                    "--o-representative-sequences", repseqs_qza,
+                    "--o-denoising-stats", dstats_qza
+                ], env_q2, work_dir, "DADA2 Paired-End Denoising")
+
+                dstats_dir = os.path.join(work_dir, "dstats_exp")
+                _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", dstats_qza, "--output-path", dstats_dir], env_q2, work_dir, "Export DADA2 Stats")
+                st_file = os.path.join(dstats_dir, "stats.tsv")
+                if os.path.isfile(st_file):
+                    lines = [ln for ln in open(st_file, encoding="utf-8") if not ln.startswith("#q2:")]
+                    stats_df = pd.read_csv(io.StringIO("".join(lines)), sep="\t", index_col=0)
+
+            # ======================================================================
+            # PATH B: SINGLE-END FASTQ -> QIIME 2 IMPORT -> TRIM -> DADA2
+            # ======================================================================
+            elif seq_mode == "single_fastq":
+                manifest_p = os.path.join(work_dir, "manifest_se.tsv")
+                with open(manifest_p, "w", encoding="utf-8") as mf:
+                    mf.write("sample-id\tabsolute-filepath\n")
+                    for sid, r1 in staged.items():
+                        mf.write(f"{sid}\t{r1}\n")
+                _update_job(job_id, step_pct=18, current_step=f"Importing {len(staged)} single-end FASTQ samples into QIIME 2...")
+                demux_qza = os.path.join(work_dir, "demux_se.qza")
+                _run_cmd_logged(job_id, [
+                    qiime_exe, "tools", "import",
+                    "--type", "SampleData[SequencesWithQuality]",
+                    "--input-path", manifest_p,
+                    "--output-path", demux_qza,
+                    "--input-format", "SingleEndFastqManifestPhred33V2"
+                ], env_q2, work_dir, "QIIME 2 Single-End Import")
+
+                if primer_f:
+                    _update_job(job_id, step_pct=26, current_step="Trimming 5' primer with qiime cutadapt trim-single...")
+                    trimmed_qza = os.path.join(work_dir, "demux_trimmed.qza")
+                    _run_cmd_logged(job_id, [
+                        qiime_exe, "cutadapt", "trim-single",
+                        "--i-demultiplexed-sequences", demux_qza,
+                        "--p-front", primer_f,
+                        "--p-cores", str(threads),
+                        "--o-trimmed-sequences", trimmed_qza
+                    ], env_q2, work_dir, "Cutadapt Single-End Trimming")
+                    demux_qza = trimmed_qza
+
+                _update_job(job_id, step_pct=38, current_step="Running QIIME 2 DADA2 single-end denoising...")
+                table_qza = os.path.join(work_dir, "table.qza")
+                repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
+                dstats_qza = os.path.join(work_dir, "denoising-stats.qza")
+                _run_cmd_logged(job_id, [
+                    qiime_exe, "dada2", "denoise-single",
+                    "--i-demultiplexed-seqs", demux_qza,
+                    "--p-trim-left", str(trim_left_f),
+                    "--p-trunc-len", str(trunc_len_f),
+                    "--p-n-threads", str(threads),
+                    "--o-table", table_qza,
+                    "--o-representative-sequences", repseqs_qza,
+                    "--o-denoising-stats", dstats_qza
+                ], env_q2, work_dir, "DADA2 Single-End Denoising")
+
+            # ======================================================================
+            # PATH C: FASTA -> CUTADAPT PRIMER TRIM -> QIIME 2 VSEARCH DEREPLICATE / OTU
+            # ======================================================================
+            elif seq_mode == "demux_fasta":
+                fna_in = staged
+                if (primer_f or trim_left_f > 0) and cutadapt_exe:
+                    _update_job(job_id, step_pct=20, current_step="Trimming primers/adapters from FASTA sequences with Cutadapt...")
+                    trimmed_fna = os.path.join(work_dir, "trimmed_demux.fna")
+                    ca_cmd = [cutadapt_exe, "-j", str(threads)]
+                    if primer_f:
+                        ca_cmd += ["-g", primer_f]
+                    if primer_r:
+                        # Reverse-complement of reverse primer at 3' end if full amplicon FASTA
+                        rc_map = str.maketrans("ACGTURYKMSWBDHVN", "TGCAAYRMKSWVHDBN")
+                        ca_cmd += ["-a", primer_r.translate(rc_map)[::-1]]
+                    if trim_left_f > 0:
+                        ca_cmd += ["-u", str(trim_left_f)]
+                    ca_cmd += ["-m", "100", "-o", trimmed_fna, fna_in]
+                    _run_cmd_logged(job_id, ca_cmd, env_q2, work_dir, "Cutadapt FASTA Trimming")
+                    fna_in = trimmed_fna
+
+                _update_job(job_id, step_pct=30, current_step="Importing FASTA into QIIME 2 & running VSEARCH dereplication...")
+                seqs_qza = os.path.join(work_dir, "seqs.qza")
+                _run_cmd_logged(job_id, [
+                    qiime_exe, "tools", "import",
+                    "--input-path", fna_in,
+                    "--output-path", seqs_qza,
+                    "--type", "SampleData[Sequences]"
+                ], env_q2, work_dir, "QIIME 2 FASTA Import")
+
+                table_qza = os.path.join(work_dir, "table.qza")
+                repseqs_qza = os.path.join(work_dir, "rep-seqs.qza")
+                _run_cmd_logged(job_id, [
+                    qiime_exe, "vsearch", "dereplicate-sequences",
+                    "--i-sequences", seqs_qza,
+                    "--o-dereplicated-table", table_qza,
+                    "--o-dereplicated-sequences", repseqs_qza
+                ], env_q2, work_dir, "VSEARCH Dereplication")
+
+                if otu_id < 1.0:
+                    _update_job(job_id, step_pct=40, current_step=f"Clustering FASTA features de novo at {otu_id*100:.1f}% identity...")
+                    c_table = os.path.join(work_dir, "table_otu.qza")
+                    c_seqs = os.path.join(work_dir, "rep-seqs_otu.qza")
+                    _run_cmd_logged(job_id, [
+                        qiime_exe, "vsearch", "cluster-features-de-novo",
+                        "--i-table", table_qza,
+                        "--i-sequences", repseqs_qza,
+                        "--p-perc-identity", str(otu_id),
+                        "--p-threads", str(threads),
+                        "--o-clustered-table", c_table,
+                        "--o-clustered-sequences", c_seqs
+                    ], env_q2, work_dir, "VSEARCH De Novo Clustering")
+                    table_qza, repseqs_qza = c_table, c_seqs
+
+            else:
+                raise ValueError("Unmultiplexed single FASTA uploaded without sample prefixes (>SampleID_1). Please upload per-sample FASTA/FASTQ files (or a .zip of per-sample FASTA/FASTQ files) or a multiplexed FASTA with >SampleID_1 headers.")
+
+            # ======================================================================
+            # STEP 3: TAXONOMIC CLASSIFICATION (SILVA 138.1) & EXPORT
+            # ======================================================================
+            if not caps["has_silva_classifier"]:
+                raise RuntimeError("SILVA 138 classifier (.qza) was not found. Set SILVA_CLASSIFIER_QZA or place silva-138-99-nb-classifier.qza in classifiers/.")
+
+            _update_job(job_id, step_pct=55, current_step="Classifying representative sequences against SILVA 138.1...")
+            tax_qza = os.path.join(work_dir, "taxonomy.qza")
+            _run_cmd_logged(job_id, [
+                qiime_exe, "feature-classifier", "classify-sklearn",
+                "--i-classifier", caps["classifier_path"],
+                "--i-reads", repseqs_qza,
+                "--p-n-jobs", str(threads),
+                "--o-classification", tax_qza
+            ], env_q2, work_dir, "SILVA 138 Taxonomic Classification")
+
+            _update_job(job_id, step_pct=68, current_step="Exporting QIIME 2 feature table, sequences, and taxonomy...")
+            exp_dir = os.path.join(work_dir, "exported")
+            _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", table_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Feature Table")
+            _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", repseqs_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Rep Seqs")
+            _run_cmd_logged(job_id, [qiime_exe, "tools", "export", "--input-path", tax_qza, "--output-path", exp_dir], env_q2, work_dir, "Export Taxonomy")
+
+            ft_tsv = os.path.join(exp_dir, "feature-table.tsv")
+            _run_cmd_logged(job_id, [biom_exe, "convert", "-i", os.path.join(exp_dir, "feature-table.biom"), "-o", ft_tsv, "--to-tsv"], env_q2, work_dir, "BIOM to TSV")
+
+            raw_asv_df = fe.read_flexible_table(open(ft_tsv, "rb").read(), "feature-table.tsv", index_col=0)
+            tax_df = fe.read_flexible_table(open(os.path.join(exp_dir, "taxonomy.tsv"), "rb").read(), "taxonomy.tsv", index_col=0)
+
+            # Prepare clean bacterial FASTA & TSV for optional PICRUSt2
+            pwy_df = None
+            ko_df = None
+            nsti_df = None
+
+            if run_picrust:
+                if not caps["has_picrust2"]:
+                    _update_job(job_id, append_log="WARNING: PICRUSt2 binary not found; skipping PICRUSt2 step.")
+                else:
+                    _update_job(job_id, step_pct=76, current_step="Running PICRUSt2 functional & resistome inference (KO, EC, MetaCyc)...")
+                    _, bact_counts_tmp, _ = compute_comprehensive_csv_tables(md, schema, raw_asv_df, tax_df, min_prev=1)
+                    clean_ids = set(bact_counts_tmp.index.astype(str))
+
+                    bact_tsv = os.path.join(work_dir, "feature-table_bacteria.tsv")
+                    bact_counts_tmp.to_csv(bact_tsv, sep="\t")
+
+                    bact_fasta = os.path.join(work_dir, "rep-seqs_bacteria.fasta")
+                    with open(os.path.join(exp_dir, "dna-sequences.fasta"), "r", encoding="utf-8") as fin, open(bact_fasta, "w", encoding="utf-8") as fout:
+                        keep = False
+                        for ln in fin:
+                            if ln.startswith(">"):
+                                fid = ln[1:].strip().split()[0]
+                                keep = (fid in clean_ids)
+                            if keep:
+                                fout.write(ln)
+
+                    pic_out = os.path.join(work_dir, "picrust2_out")
+                    env_pic = os.environ.copy()
+                    env_pic["PATH"] = os.path.dirname(caps["picrust_exe"]) + ":" + env_pic.get("PATH", "")
+                    _run_cmd_logged(job_id, [
+                        caps["picrust_exe"],
+                        "-s", bact_fasta,
+                        "-i", bact_tsv,
+                        "-o", pic_out,
+                        "-p", str(threads)
+                    ], env_pic, work_dir, "PICRUSt2 Pipeline")
+
+                    pwy_p = os.path.join(pic_out, "pathways_out", "path_abun_unstrat.tsv.gz")
+                    ko_p = os.path.join(pic_out, "KO_metagenome_out", "pred_metagenome_unstrat.tsv.gz")
+                    nsti_p = os.path.join(pic_out, "marker_predicted_and_nsti.tsv.gz")
+                    if os.path.isfile(pwy_p):
+                        pwy_df = fe.read_flexible_table(open(pwy_p, "rb").read(), "path_abun_unstrat.tsv.gz", index_col=0)
+                    if os.path.isfile(ko_p):
+                        ko_df = fe.read_flexible_table(open(ko_p, "rb").read(), "pred_metagenome_unstrat.tsv.gz", index_col=0)
+                    if os.path.isfile(nsti_p):
+                        nsti_df = fe.read_flexible_table(open(nsti_p, "rb").read(), "marker_predicted_and_nsti.tsv.gz", index_col=0)
 
         # ======================================================================
         # STEP 4: GENERATE ALL CSV TABLES & ALL PUBLICATION FIGURES
